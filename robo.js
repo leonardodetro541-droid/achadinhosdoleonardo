@@ -14,8 +14,12 @@ const BUSCAS = [
   ["relogio inteligente", "tecnologia"],
 ];
 const POR_BUSCA = 3;
+const MIN_VENDAS = 50;
+const MIN_ESTRELAS = 4.5;
 
-async function shopee(query) {
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function shopeeUma(query) {
   const ts = Math.floor(Date.now() / 1000);
   const body = JSON.stringify({ query });
   const sig = crypto.createHash("sha256").update(APP_ID + ts + body + SECRET).digest("hex");
@@ -30,23 +34,56 @@ async function shopee(query) {
   return r.json();
 }
 
+async function shopee(query) {
+  for (let i = 1; i <= 4; i++) {
+    try {
+      const j = await shopeeUma(query);
+      if (!j.errors) return j;
+      console.log("  tentativa", i, "erro", j.errors[0].extensions && j.errors[0].extensions.code);
+    } catch (e) {
+      console.log("  tentativa", i, "falha", e.message);
+    }
+    await espera(1500 * i);
+  }
+  return null;
+}
+
+function sb(path, opts) {
+  return fetch(SB_URL + "/rest/v1/" + path, {
+    ...opts,
+    headers: Object.assign(
+      { apikey: SB_KEY, "Content-Type": "application/json", Prefer: "return=minimal" },
+      opts.headers || {}
+    ),
+  });
+}
+
 (async () => {
   const mapa = new Map();
   for (const [busca, categoria] of BUSCAS) {
-    const q = `{ productOfferV2(keyword: ${JSON.stringify(busca)}, limit: ${POR_BUSCA}, page: 1) { nodes { itemId productName price imageUrl offerLink } } }`;
+    console.log("Buscando:", busca);
+    const q = `{ productOfferV2(keyword: ${JSON.stringify(busca)}, sortType: 2, limit: 20, page: 1) { nodes { itemId productName price imageUrl offerLink sales ratingStar priceDiscountRate } } }`;
     const j = await shopee(q);
-    if (j.errors) {
-      console.log("Busca falhou:", busca, JSON.stringify(j.errors).slice(0, 200));
+    await espera(800);
+    if (!j) {
+      console.log("  desistiu desta busca");
       continue;
     }
-    for (const n of j.data.productOfferV2.nodes) {
-      const id = "shopee_" + n.itemId;
-      mapa.set(id, {
-        id,
+    const todos = j.data.productOfferV2.nodes;
+    const bons = todos
+      .filter((n) => Number(n.sales) >= MIN_VENDAS && Number(n.ratingStar) >= MIN_ESTRELAS)
+      .slice(0, POR_BUSCA);
+    console.log("  ", bons.length, "bons de", todos.length);
+    for (const n of bons) {
+      const preco = Number(n.price);
+      const desc = Number(n.priceDiscountRate) || 0;
+      console.log("   -", String(n.productName).slice(0, 50), "| R$", preco, "|", n.sales, "vendas |", n.ratingStar, "estrelas");
+      mapa.set("shopee_" + n.itemId, {
+        id: "shopee_" + n.itemId,
         name: String(n.productName).slice(0, 140),
         description: "Achadinho da Shopee. Toque em Ver oferta para conferir preço e avaliações.",
-        price: Number(n.price),
-        oldPrice: 0,
+        price: preco,
+        oldPrice: desc > 0 && desc < 90 ? Math.round((preco * 10000) / (100 - desc)) / 100 : 0,
         category: categoria,
         store: "Shopee",
         link: n.offerLink,
@@ -58,20 +95,32 @@ async function shopee(query) {
     }
   }
   const linhas = [...mapa.values()];
-  console.log("Produtos encontrados:", linhas.length);
-  for (const l of linhas) console.log("-", l.name.slice(0, 60), "| R$", l.price, "|", l.category);
-  if (!GRAVAR) {
+  console.log("Total para cadastrar:", linhas.length);
+  if (GRAVAR && linhas.length) {
+    const r = await sb("products", {
+      method: "POST",
+      headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
+      body: JSON.stringify(linhas),
+    });
+    console.log("Supabase respondeu:", r.status, r.ok ? "OK, gravado como rascunho" : (await r.text()).slice(0, 300));
+  } else if (!GRAVAR) {
     console.log("MODO TESTE: nada foi gravado.");
-    return;
   }
-  const r = await fetch(SB_URL + "/rest/v1/products", {
-    method: "POST",
-    headers: {
-      apikey: SB_KEY,
-      "Content-Type": "application/json",
-      Prefer: "resolution=ignore-duplicates,return=minimal",
-    },
-    body: JSON.stringify(linhas),
-  });
-  console.log("Supabase respondeu:", r.status, r.ok ? "OK, gravado como rascunho" : (await r.text()).slice(0, 300));
+
+  const r2 = await sb("products?select=id&active=eq.true&id=like.shopee_*", { method: "GET" });
+  const ativos = r2.ok ? await r2.json() : [];
+  console.log("Produtos Shopee ativos no site:", ativos.length);
+  for (const item of ativos) {
+    const num = item.id.replace("shopee_", "");
+    const j = await shopee(`{ productOfferV2(itemId: ${num}, limit: 1, page: 1) { nodes { itemId } } }`);
+    await espera(500);
+    if (!j) {
+      console.log("  nao deu para checar", item.id);
+      continue;
+    }
+    if (j.data.productOfferV2.nodes.length === 0) {
+      console.log("  saiu do ar:", item.id, GRAVAR ? "-> desativado" : "-> desativaria");
+      if (GRAVAR) await sb("products?id=eq." + item.id, { method: "PATCH", body: JSON.stringify({ active: false }) });
+    }
+  }
 })();
