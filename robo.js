@@ -5,17 +5,31 @@ const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SECRET_KEY;
 const GRAVAR = process.env.GRAVAR === "sim";
 
-// Edite aqui: [busca, categoria]. Categorias: tecnologia, casa, moda, beleza, games, acessorios, esportes, outros
+// Edite aqui: [busca, categoria]. Categorias: tecnologia, casa, moda, beleza, games, acessorios, esportes, natal, outros
 const BUSCAS = [
   ["mini liquidificador portatil", "casa"],
   ["fone bluetooth", "tecnologia"],
   ["organizador de cozinha", "casa"],
   ["maquiagem", "beleza"],
   ["relogio inteligente", "tecnologia"],
+  ["decoracao de natal", "natal"],
+  ["pisca pisca natal", "natal"],
+  ["enfeite arvore de natal", "natal"],
+  ["presente de natal", "natal"],
+  ["mouse gamer", "games"],
+  ["controle gamer celular", "games"],
+  ["capinha celular", "acessorios"],
+  ["garrafa squeeze academia", "esportes"],
+  ["skincare", "beleza"],
 ];
-const POR_BUSCA = 3;
+const POR_BUSCA = 2; // produtos novos por busca
+const LIMITE_DIA = 20; // maximo de rascunhos novos por dia
 const MIN_VENDAS = 50;
 const MIN_ESTRELAS = 4.5;
+
+// Muda a cada dia: assim o robo olha paginas e buscas diferentes e acha produtos novos
+const DIA = Math.floor(Date.now() / 86400000);
+const PAGINA = (DIA % 5) + 1;
 
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -59,10 +73,20 @@ function sb(path, opts) {
 }
 
 (async () => {
+  // ids que ja estao no site (ativos ou rascunho), para nao repetir
+  const rEx = await sb("products?select=id&id=like.shopee_*&limit=5000", { method: "GET" });
+  const existentes = new Set(rEx.ok ? (await rEx.json()).map((x) => x.id) : []);
+  console.log("Ja cadastrados:", existentes.size, "| pagina de hoje:", PAGINA);
+
+  // gira a lista a cada dia, para todas as buscas terem vez
+  const ini = DIA % BUSCAS.length;
+  const ordem = BUSCAS.slice(ini).concat(BUSCAS.slice(0, ini));
+
   const mapa = new Map();
-  for (const [busca, categoria] of BUSCAS) {
+  for (const [busca, categoria] of ordem) {
+    if (mapa.size >= LIMITE_DIA) break;
     console.log("Buscando:", busca);
-    const q = `{ productOfferV2(keyword: ${JSON.stringify(busca)}, sortType: 2, limit: 20, page: 1) { nodes { itemId productName price imageUrl offerLink sales ratingStar priceDiscountRate } } }`;
+    const q = `{ productOfferV2(keyword: ${JSON.stringify(busca)}, sortType: 2, limit: 20, page: ${PAGINA}) { nodes { itemId productName price imageUrl offerLink sales ratingStar priceDiscountRate } } }`;
     const j = await shopee(q);
     await espera(800);
     if (!j) {
@@ -72,8 +96,9 @@ function sb(path, opts) {
     const todos = j.data.productOfferV2.nodes;
     const bons = todos
       .filter((n) => Number(n.sales) >= MIN_VENDAS && Number(n.ratingStar) >= MIN_ESTRELAS)
+      .filter((n) => !existentes.has("shopee_" + n.itemId) && !mapa.has("shopee_" + n.itemId))
       .slice(0, POR_BUSCA);
-    console.log("  ", bons.length, "bons de", todos.length);
+    console.log("  ", bons.length, "novos bons de", todos.length);
     for (const n of bons) {
       const preco = Number(n.price);
       const desc = Number(n.priceDiscountRate) || 0;
@@ -94,7 +119,7 @@ function sb(path, opts) {
       });
     }
   }
-  const linhas = [...mapa.values()];
+  const linhas = [...mapa.values()].slice(0, LIMITE_DIA);
   console.log("Total para cadastrar:", linhas.length);
   if (GRAVAR && linhas.length) {
     const r = await sb("products", {
