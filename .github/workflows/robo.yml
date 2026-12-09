@@ -1,0 +1,22 @@
+name: Robo Achadinhos
+on:
+  workflow_dispatch:
+    inputs:
+      gravar:
+        description: "Gravar no site? (sim ou nao)"
+        default: "nao"
+jobs:
+  robo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node robo.js
+        env:
+          SHOPEE_APP_ID: ${{ secrets.SHOPEE_APP_ID }}
+          SHOPEE_SECRET: ${{ secrets.SHOPEE_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          GRAVAR: ${{ inputs.gravar }}
