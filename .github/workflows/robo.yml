@@ -5,6 +5,18 @@ on:
       gravar:
         description: "Gravar no site? (sim ou nao)"
         default: "nao"
+      busca:
+        description: "Buscar um produto especifico (deixe vazio para usar a lista do robo)"
+        required: false
+        default: ""
+      categoria:
+        description: "Categoria da busca (ex.: natal, casa, tecnologia)"
+        required: false
+        default: "outros"
+      quantidade:
+        description: "Quantos produtos novos buscar (1 a 100)"
+        required: false
+        default: "8"
 jobs:
   robo:
     runs-on: ubuntu-latest
@@ -20,3 +32,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           GRAVAR: ${{ inputs.gravar }}
+          BUSCA: ${{ inputs.busca }}
+          CATEGORIA: ${{ inputs.categoria }}
+          QUANTIDADE: ${{ inputs.quantidade }}
