@@ -86,8 +86,13 @@ function sb(path, opts) {
 
 (async () => {
   // ids que ja estao no site (ativos ou rascunho), para nao repetir
-  const rEx = await sb("products?select=id&id=like.shopee_*&limit=5000", { method: "GET" });
-  const existentes = new Set(rEx.ok ? (await rEx.json()).map((x) => x.id) : []);
+  const rEx = await sb("products?select=id,name&id=like.shopee_*&limit=5000", { method: "GET" });
+  const jaTem = rEx.ok ? await rEx.json() : [];
+  const existentes = new Set(jaTem.map((x) => x.id));
+  // chave do nome: evita o mesmo produto de vendedores diferentes (nome quase igual)
+  const chave = (nome) =>
+    String(nome || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "").slice(0, 30);
+  const nomesVistos = new Set(jaTem.map((x) => chave(x.name)));
   console.log("Ja cadastrados:", existentes.size, "| pagina de hoje:", PAGINA);
 
   // gira a lista a cada dia, para todas as buscas terem vez
@@ -116,10 +121,16 @@ function sb(path, opts) {
       }
       const todos = j.data.productOfferV2.nodes;
       const falta = MANUAL ? LIM - mapa.size : EXTRA ? Math.min(POR_BUSCA_EXTRA, LIM - mapa.size) : POR_BUSCA;
-      const bons = todos
-        .filter((n) => Number(n.sales) >= MIN_VENDAS && Number(n.ratingStar) >= MIN_ESTRELAS)
-        .filter((n) => !existentes.has("shopee_" + n.itemId) && !mapa.has("shopee_" + n.itemId))
-        .slice(0, falta);
+      const bons = [];
+      for (const n of todos) {
+        if (bons.length >= falta) break;
+        const k = chave(n.productName);
+        if (Number(n.sales) < MIN_VENDAS || Number(n.ratingStar) < MIN_ESTRELAS) continue;
+        if (existentes.has("shopee_" + n.itemId) || mapa.has("shopee_" + n.itemId)) continue;
+        if (nomesVistos.has(k)) continue;
+        nomesVistos.add(k);
+        bons.push(n);
+      }
       console.log("  pagina", pag + ":", bons.length, "novos bons de", todos.length);
       for (const n of bons) {
         const preco = Number(n.price);
