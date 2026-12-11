@@ -14,9 +14,9 @@ on:
         required: false
         default: "outros"
       quantidade:
-        description: "Quantos produtos novos buscar (1 a 100)"
+        description: "Quantos produtos novos buscar (1 a 100). Vazio = padrao"
         required: false
-        default: "8"
+        default: ""
 jobs:
   robo:
     runs-on: ubuntu-latest
