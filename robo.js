@@ -22,14 +22,25 @@ const BUSCAS = [
   ["garrafa squeeze academia", "esportes"],
   ["skincare", "beleza"],
 ];
-const POR_BUSCA = 2; // produtos novos por busca
+const POR_BUSCA_AUTO = 2; // produtos novos por busca (rotina diaria)
 const LIMITE_DIA = 20; // maximo de rascunhos novos por dia
 const MIN_VENDAS = 50;
 const MIN_ESTRELAS = 4.5;
 
 // Muda a cada dia: assim o robo olha paginas e buscas diferentes e acha produtos novos
 const DIA = Math.floor(Date.now() / 86400000);
+
+// Busca digitada no botao do Admin (vem do GitHub Actions). Vazio = rotina normal.
+const CATS_OK = ["tecnologia", "casa", "moda", "beleza", "games", "acessorios", "esportes", "natal", "outros"];
+const BUSCA_MANUAL = String(process.env.BUSCA || "").trim().slice(0, 60);
+const CAT_PEDIDA = String(process.env.CATEGORIA || "").trim();
+const CAT_MANUAL = CATS_OK.includes(CAT_PEDIDA) ? CAT_PEDIDA : "outros";
+const MANUAL = BUSCA_MANUAL.length > 0;
 const PAGINA = (DIA % 5) + 1;
+const QTD_PEDIDA = Math.floor(Number(process.env.QUANTIDADE)) || 8;
+const QTD_MANUAL = Math.max(1, Math.min(100, QTD_PEDIDA)); // quantos produtos novos na busca manual
+const LIM = MANUAL ? QTD_MANUAL : LIMITE_DIA;
+const POR_BUSCA = POR_BUSCA_AUTO;
 
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -80,46 +91,55 @@ function sb(path, opts) {
 
   // gira a lista a cada dia, para todas as buscas terem vez
   const ini = DIA % BUSCAS.length;
-  const ordem = BUSCAS.slice(ini).concat(BUSCAS.slice(0, ini));
+  const ordem = MANUAL ? [[BUSCA_MANUAL, CAT_MANUAL]] : BUSCAS.slice(ini).concat(BUSCAS.slice(0, ini));
+  if (MANUAL) console.log("BUSCA MANUAL:", BUSCA_MANUAL, "| categoria:", CAT_MANUAL, "| quantidade:", QTD_MANUAL);
 
   const mapa = new Map();
   for (const [busca, categoria] of ordem) {
-    if (mapa.size >= LIMITE_DIA) break;
+    if (mapa.size >= LIM) break;
     console.log("Buscando:", busca);
-    const q = `{ productOfferV2(keyword: ${JSON.stringify(busca)}, sortType: 2, limit: 20, page: ${PAGINA}) { nodes { itemId productName price imageUrl offerLink sales ratingStar priceDiscountRate } } }`;
-    const j = await shopee(q);
-    await espera(800);
-    if (!j) {
-      console.log("  desistiu desta busca");
-      continue;
-    }
-    const todos = j.data.productOfferV2.nodes;
-    const bons = todos
-      .filter((n) => Number(n.sales) >= MIN_VENDAS && Number(n.ratingStar) >= MIN_ESTRELAS)
-      .filter((n) => !existentes.has("shopee_" + n.itemId) && !mapa.has("shopee_" + n.itemId))
-      .slice(0, POR_BUSCA);
-    console.log("  ", bons.length, "novos bons de", todos.length);
-    for (const n of bons) {
-      const preco = Number(n.price);
-      const desc = Number(n.priceDiscountRate) || 0;
-      console.log("   -", String(n.productName).slice(0, 50), "| R$", preco, "|", n.sales, "vendas |", n.ratingStar, "estrelas");
-      mapa.set("shopee_" + n.itemId, {
-        id: "shopee_" + n.itemId,
-        name: String(n.productName).slice(0, 140),
-        description: "Achadinho da Shopee. Toque em Ver oferta para conferir preço e avaliações.",
-        price: preco,
-        oldPrice: desc > 0 && desc < 90 ? Math.round((preco * 10000) / (100 - desc)) / 100 : 0,
-        category: categoria,
-        store: "Shopee",
-        link: n.offerLink,
-        image: n.imageUrl,
-        featured: false,
-        active: false,
-        created: Date.now(),
-      });
+    // busca manual: varre ate 8 paginas (20 produtos cada) ate juntar a quantidade pedida
+    const primeira = MANUAL ? 1 : PAGINA;
+    const ultima = MANUAL ? 8 : PAGINA;
+    for (let pag = primeira; pag <= ultima; pag++) {
+      if (mapa.size >= LIM) break;
+      const q = `{ productOfferV2(keyword: ${JSON.stringify(busca)}, sortType: 2, limit: 20, page: ${pag}) { nodes { itemId productName price imageUrl offerLink sales ratingStar priceDiscountRate } } }`;
+      const j = await shopee(q);
+      await espera(800);
+      if (!j) {
+        console.log("  desistiu desta busca");
+        break;
+      }
+      const todos = j.data.productOfferV2.nodes;
+      const falta = MANUAL ? LIM - mapa.size : POR_BUSCA;
+      const bons = todos
+        .filter((n) => Number(n.sales) >= MIN_VENDAS && Number(n.ratingStar) >= MIN_ESTRELAS)
+        .filter((n) => !existentes.has("shopee_" + n.itemId) && !mapa.has("shopee_" + n.itemId))
+        .slice(0, falta);
+      console.log("  pagina", pag + ":", bons.length, "novos bons de", todos.length);
+      for (const n of bons) {
+        const preco = Number(n.price);
+        const desc = Number(n.priceDiscountRate) || 0;
+        console.log("   -", String(n.productName).slice(0, 50), "| R$", preco, "|", n.sales, "vendas |", n.ratingStar, "estrelas");
+        mapa.set("shopee_" + n.itemId, {
+          id: "shopee_" + n.itemId,
+          name: String(n.productName).slice(0, 140),
+          description: "Achadinho da Shopee. Toque em Ver oferta para conferir preço e avaliações.",
+          price: preco,
+          oldPrice: desc > 0 && desc < 90 ? Math.round((preco * 10000) / (100 - desc)) / 100 : 0,
+          category: categoria,
+          store: "Shopee",
+          link: n.offerLink,
+          image: n.imageUrl,
+          featured: false,
+          active: false,
+          created: Date.now(),
+        });
+      }
+      if (todos.length < 20) break;
     }
   }
-  const linhas = [...mapa.values()].slice(0, LIMITE_DIA);
+  const linhas = [...mapa.values()].slice(0, LIM);
   console.log("Total para cadastrar:", linhas.length);
   if (GRAVAR && linhas.length) {
     const r = await sb("products", {
