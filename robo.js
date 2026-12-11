@@ -37,9 +37,10 @@ const CAT_PEDIDA = String(process.env.CATEGORIA || "").trim();
 const CAT_MANUAL = CATS_OK.includes(CAT_PEDIDA) ? CAT_PEDIDA : "outros";
 const MANUAL = BUSCA_MANUAL.length > 0;
 const PAGINA = (DIA % 5) + 1;
-const QTD_PEDIDA = Math.floor(Number(process.env.QUANTIDADE)) || 8;
-const QTD_MANUAL = Math.max(1, Math.min(100, QTD_PEDIDA)); // quantos produtos novos na busca manual
-const LIM = MANUAL ? QTD_MANUAL : LIMITE_DIA;
+const QTD_RAW = Math.floor(Number(process.env.QUANTIDADE)) || 0; // vazio = padrao
+const EXTRA = QTD_RAW > 0; // pediu uma quantidade (mesmo sem digitar busca)
+const QTD_MANUAL = Math.max(1, Math.min(100, QTD_RAW || 8)); // quantos produtos novos no pedido manual
+const LIM = EXTRA || MANUAL ? QTD_MANUAL : LIMITE_DIA;
 const POR_BUSCA = POR_BUSCA_AUTO;
 
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -60,7 +61,7 @@ async function shopeeUma(query) {
 }
 
 async function shopee(query) {
-  for (let i = 1; i <= 4; i++) {
+  for (let i = 1; i <= 5; i++) {
     try {
       const j = await shopeeUma(query);
       if (!j.errors) return j;
@@ -68,7 +69,7 @@ async function shopee(query) {
     } catch (e) {
       console.log("  tentativa", i, "falha", e.message);
     }
-    await espera(1500 * i);
+    await espera(2000 * i);
   }
   return null;
 }
@@ -93,14 +94,17 @@ function sb(path, opts) {
   const ini = DIA % BUSCAS.length;
   const ordem = MANUAL ? [[BUSCA_MANUAL, CAT_MANUAL]] : BUSCAS.slice(ini).concat(BUSCAS.slice(0, ini));
   if (MANUAL) console.log("BUSCA MANUAL:", BUSCA_MANUAL, "| categoria:", CAT_MANUAL, "| quantidade:", QTD_MANUAL);
+  else if (EXTRA) console.log("PEDIDO DE QUANTIDADE usando a lista do robo:", QTD_MANUAL);
 
   const mapa = new Map();
-  for (const [busca, categoria] of ordem) {
-    if (mapa.size >= LIM) break;
+  const falhas = [];
+  const POR_BUSCA_EXTRA = Math.ceil(LIM / ordem.length); // pedido de quantidade sem busca: divide entre as buscas da lista
+  const MULTI = MANUAL || EXTRA; // varre varias paginas (20 produtos cada)
+
+  async function rodar(busca, categoria) {
     console.log("Buscando:", busca);
-    // busca manual: varre ate 8 paginas (20 produtos cada) ate juntar a quantidade pedida
-    const primeira = MANUAL ? 1 : PAGINA;
-    const ultima = MANUAL ? 8 : PAGINA;
+    const primeira = MULTI ? 1 : PAGINA;
+    const ultima = MULTI ? 8 : PAGINA;
     for (let pag = primeira; pag <= ultima; pag++) {
       if (mapa.size >= LIM) break;
       const q = `{ productOfferV2(keyword: ${JSON.stringify(busca)}, sortType: 2, limit: 20, page: ${pag}) { nodes { itemId productName price imageUrl offerLink sales ratingStar priceDiscountRate } } }`;
@@ -108,10 +112,10 @@ function sb(path, opts) {
       await espera(800);
       if (!j) {
         console.log("  desistiu desta busca");
-        break;
+        return false;
       }
       const todos = j.data.productOfferV2.nodes;
-      const falta = MANUAL ? LIM - mapa.size : POR_BUSCA;
+      const falta = MANUAL ? LIM - mapa.size : EXTRA ? Math.min(POR_BUSCA_EXTRA, LIM - mapa.size) : POR_BUSCA;
       const bons = todos
         .filter((n) => Number(n.sales) >= MIN_VENDAS && Number(n.ratingStar) >= MIN_ESTRELAS)
         .filter((n) => !existentes.has("shopee_" + n.itemId) && !mapa.has("shopee_" + n.itemId))
@@ -136,7 +140,23 @@ function sb(path, opts) {
           created: Date.now(),
         });
       }
-      if (todos.length < 20) break;
+      if (todos.length < 20 || (!MANUAL && bons.length >= falta && falta > 0 && !MULTI)) break;
+      if (!MANUAL && EXTRA && bons.length >= POR_BUSCA_EXTRA) break;
+    }
+    return true;
+  }
+
+  for (const [busca, categoria] of ordem) {
+    if (mapa.size >= LIM) break;
+    const ok = await rodar(busca, categoria);
+    if (!ok) falhas.push([busca, categoria]);
+  }
+  if (falhas.length && mapa.size < LIM) {
+    console.log("Tentando de novo as buscas que falharam:", falhas.length);
+    await espera(5000);
+    for (const [busca, categoria] of falhas) {
+      if (mapa.size >= LIM) break;
+      await rodar(busca, categoria);
     }
   }
   const linhas = [...mapa.values()].slice(0, LIM);
